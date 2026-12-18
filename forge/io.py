@@ -176,7 +176,8 @@ def export_all(part: Any, stem: str, material: str | None = None,
     # and returns True. Otherwise an unverified STL would be left sitting in plain sight.
     mesher = Mesher(unit=Unit.MM)
     try:
-        meshes = _assembly_meshes(part, step_root) if part.children else part
+        # Box and Part also wrap geometry in a Compound when exported on their own.
+        meshes = _assembly_meshes(part, step_root) if isinstance(part, Compound) else part
         mesher.add_shape(meshes, part_number=stem)
     except Exception as exc:
         raise RuntimeError(

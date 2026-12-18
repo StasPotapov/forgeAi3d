@@ -59,6 +59,20 @@ class AssemblyExportTests(unittest.TestCase):
         np.testing.assert_allclose([tuple(obj.bounding_box().center()) for obj in objects],
                                    [(3, 4, 0), (11, 4, 0)])
 
+    def test_3mf_keeps_name_and_colour_when_exporting_a_leaf_directly(self):
+        pair = Part([Box(2, 3, 4), Box(1, 2, 3).translate((8, 0, 0))])
+        for leaf, count in [(Box(2, 3, 4), 1), (pair, 2)]:
+            with self.subTest(bodies=count):
+                leaf.label, leaf.color = "left", Color("red")
+                parent = Compound(children=[leaf])
+                paths = export_all(leaf, "selected", out=self.folder)
+                objects = Mesher().read(paths["3mf"])
+                self.assertEqual(len(objects), count)
+                for obj in objects:
+                    self.assertEqual(obj.label, "left")
+                    self.assertEqual(tuple(obj.color), tuple(Color("red")))
+                self.assertIs(leaf.parent, parent)
+
     def test_scale_and_mirror_match_stl_in_both_exports(self):
         # These transforms modify the compound geometry but leave child shapes unchanged.
         block = Box(2, 3, 4).translate((5, 1, 0))
