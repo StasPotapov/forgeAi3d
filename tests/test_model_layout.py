@@ -15,7 +15,8 @@ class ModelLayoutTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name).resolve()
-        self.env = patch.dict(os.environ, {}, clear=True)
+        # Git for Windows typically lives outside the default executable search path.
+        self.env = patch.dict(os.environ, {'PATH': os.environ.get('PATH', os.defpath)}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.cwd = Path.cwd()
