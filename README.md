@@ -160,6 +160,9 @@ save_spec("raspberry pi 5", {"length": 85.0, "width": 56.0},
 Everything for a model stays in the private folder described in [Private model folders](#private-model-folders). `export_all`
 writes the STL beside `model.py`, with STEP and geometric 3MF in `extras/`.
 A configured slicer 3MF and selected reference stay beside the STL.
+You can pass a selected assembly branch to `export_all`. STEP keeps the selected
+hierarchy. The geometric 3MF lists the individual meshes with their part names,
+colours and placements relative to the exported coordinate system.
 
 ## tools/measure.py
 

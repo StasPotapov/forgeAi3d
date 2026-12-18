@@ -4,11 +4,12 @@ import json
 import os
 import shutil
 import tempfile
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from build123d import Mesher, Unit, export_step, export_stl
+from build123d import Compound, Location, Mesher, Unit, export_step, export_stl
 
 
 def root() -> Path:
@@ -111,6 +112,33 @@ def aux_path(source: Path, suffix: str, extension: str) -> Path:
     return directory / f"{source.stem}{suffix}{extension}"
 
 
+def _mesh_members(shape):
+    """A single named Part can contain several nested, anonymous compounds."""
+    if isinstance(shape, Compound):
+        for member in shape:
+            yield from _mesh_members(member)
+    else:
+        yield shape
+
+
+def _assembly_meshes(node, ancestors: Location):
+    """Flatten named assembly leaves in the exported root's coordinate system."""
+    if node.children:
+        placement = ancestors * node.location
+        for child in node.children:
+            yield from _assembly_meshes(child, placement)
+        return
+
+    # Mesher iterates a Part's topology, losing its assembly label. Give each
+    # member a fresh wrapper with the leaf metadata and the accumulated pose.
+    # The member already includes the leaf's own location.
+    for member in _mesh_members(node):
+        mesh = Compound.cast(member.wrapped.Moved(ancestors.wrapped))
+        mesh.label = node.label
+        mesh.color = node.color
+        yield mesh
+
+
 def export_all(part: Any, stem: str, material: str | None = None,
                out: Path | None = None) -> dict[str, Path]:
     """Write the part in all three formats and return the paths.
@@ -141,7 +169,8 @@ def export_all(part: Any, stem: str, material: str | None = None,
     # and returns True. Otherwise an unverified STL would be left sitting in plain sight.
     mesher = Mesher(unit=Unit.MM)
     try:
-        mesher.add_shape(part, part_number=stem)
+        meshes = _assembly_meshes(part, Location()) if part.children else part
+        mesher.add_shape(meshes, part_number=stem)
     except Exception as exc:
         raise RuntimeError(
             f"{stem}: the solid does not tessellate into a watertight mesh ({exc}). "
@@ -156,8 +185,11 @@ def export_all(part: Any, stem: str, material: str | None = None,
     # disk is worse than none — the old file would go to the printer as if it were fresh
     with tempfile.TemporaryDirectory() as tmp:
         staged = {key: Path(tmp) / path.name for key, path in paths.items()}
-        for key, writer in (("stl", export_stl), ("step", export_step)):
-            if not writer(part, str(staged[key])):
+        # The STEP writer skips nodes whose parent has no label in the document.
+        # Copy only the selected subtree, leaving the caller's assembly intact.
+        step_root = deepcopy(part, {id(part.parent): None}) if part.parent is not None else part
+        for key, writer, shape in (("stl", export_stl, part), ("step", export_step, step_root)):
+            if not writer(shape, str(staged[key])):
                 raise RuntimeError(f"failed to write {paths[key].name}")
         mesher.write(staged["3mf"])
         main.mkdir(parents=True, exist_ok=True)
