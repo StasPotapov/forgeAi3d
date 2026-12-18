@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import tempfile
-from copy import deepcopy
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -112,31 +111,36 @@ def aux_path(source: Path, suffix: str, extension: str) -> Path:
     return directory / f"{source.stem}{suffix}{extension}"
 
 
-def _mesh_members(shape):
-    """A single named Part can contain several nested, anonymous compounds."""
-    if isinstance(shape, Compound):
-        for member in shape:
-            yield from _mesh_members(member)
+def _step_tree(shape, node):
+    """Use current topology for geometry and the assembly tree for metadata."""
+    # scale() and mirror() can change the compound without updating node.children.
+    # Compound membership follows child order. If the structure no longer matches,
+    # keep the entire current shape as one leaf instead of dropping geometry.
+    if node.children and isinstance(shape, Compound) and len(shape) == len(node.children):
+        # Iterating a Compound applies its location. STEP needs local children
+        # because the writer applies each parent placement itself.
+        local = Compound.cast(shape.wrapped.Located(Location().wrapped))
+        children = [_step_tree(member, child) for member, child in zip(local, node.children)]
+        result = Compound(children=children).locate(shape.location)
     else:
+        result = Compound.cast(shape.wrapped)
+    result.label = node.label
+    result.color = node.color
+    return result
+
+
+def _assembly_meshes(shape, node):
+    """Iterate the same placed geometry as STL, carrying names from the STEP tree."""
+    if isinstance(shape, Compound):
+        # A named leaf can itself contain several anonymous compounds.
+        children = node.children
+        for index, member in enumerate(shape):
+            yield from _assembly_meshes(member, children[index] if children else node)
+    else:
+        # Compound iteration returns fresh wrappers with parent locations applied.
+        shape.label = node.label
+        shape.color = node.color
         yield shape
-
-
-def _assembly_meshes(node, ancestors: Location):
-    """Flatten named assembly leaves in the exported root's coordinate system."""
-    if node.children:
-        placement = ancestors * node.location
-        for child in node.children:
-            yield from _assembly_meshes(child, placement)
-        return
-
-    # Mesher iterates a Part's topology, losing its assembly label. Give each
-    # member a fresh wrapper with the leaf metadata and the accumulated pose.
-    # The member already includes the leaf's own location.
-    for member in _mesh_members(node):
-        mesh = Compound.cast(member.wrapped.Moved(ancestors.wrapped))
-        mesh.label = node.label
-        mesh.color = node.color
-        yield mesh
 
 
 def export_all(part: Any, stem: str, material: str | None = None,
@@ -164,12 +168,15 @@ def export_all(part: Any, stem: str, material: str | None = None,
         "3mf": extras / f"{stem}.3mf",
     }
 
+    # A selected subtree also needs a parentless root for the STEP writer.
+    step_root = _step_tree(part, part) if part.children or part.parent is not None else part
+
     # Tessellation is verified before anything reaches the disk: Mesher refuses to
     # assemble a 3MF out of a non-watertight mesh, while export_stl writes one silently
     # and returns True. Otherwise an unverified STL would be left sitting in plain sight.
     mesher = Mesher(unit=Unit.MM)
     try:
-        meshes = _assembly_meshes(part, Location()) if part.children else part
+        meshes = _assembly_meshes(part, step_root) if part.children else part
         mesher.add_shape(meshes, part_number=stem)
     except Exception as exc:
         raise RuntimeError(
@@ -185,9 +192,6 @@ def export_all(part: Any, stem: str, material: str | None = None,
     # disk is worse than none — the old file would go to the printer as if it were fresh
     with tempfile.TemporaryDirectory() as tmp:
         staged = {key: Path(tmp) / path.name for key, path in paths.items()}
-        # The STEP writer skips nodes whose parent has no label in the document.
-        # Copy only the selected subtree, leaving the caller's assembly intact.
-        step_root = deepcopy(part, {id(part.parent): None}) if part.parent is not None else part
         for key, writer, shape in (("stl", export_stl, part), ("step", export_step, step_root)):
             if not writer(shape, str(staged[key])):
                 raise RuntimeError(f"failed to write {paths[key].name}")

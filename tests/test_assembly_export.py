@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import trimesh
-from build123d import Axis, Box, Color, Compound, Mesher, Part, import_step
+from build123d import Axis, Box, Color, Compound, Mesher, Part, Plane, import_step
 
 from forge import export_all
 
@@ -58,6 +58,29 @@ class AssemblyExportTests(unittest.TestCase):
         self.assertEqual([obj.label for obj in objects], ["pair", "pair"])
         np.testing.assert_allclose([tuple(obj.bounding_box().center()) for obj in objects],
                                    [(3, 4, 0), (11, 4, 0)])
+
+    def test_scale_and_mirror_match_stl_in_both_exports(self):
+        # These transforms modify the compound geometry but leave child shapes unchanged.
+        block = Box(2, 3, 4).translate((5, 1, 0))
+        block.label, block.color = "offset", Color("blue")
+        root = Compound(children=[block])
+        for name, shape, centre, size in [
+            ("scaled", root.scale(2), (10, 2, 0), (4, 6, 8)),
+            ("mirrored", root.mirror(Plane.YZ), (-5, 1, 0), (2, 3, 4)),
+        ]:
+            paths = export_all(shape, name, out=self.folder)
+            stl = trimesh.load_mesh(paths["stl"])
+            np.testing.assert_allclose(stl.bounding_box.centroid, centre, atol=1e-6)
+            np.testing.assert_allclose(stl.extents, size)
+            mesh, = Mesher().read(paths["3mf"])
+            self.assertEqual(mesh.label, "offset")
+            self.assertEqual(tuple(mesh.color), tuple(block.color))
+            for fmt, obj in [("3mf", mesh), ("step", import_step(paths["step"]))]:
+                with self.subTest(transform=name, fmt=fmt):
+                    bounds = obj.bounding_box()
+                    np.testing.assert_allclose([tuple(bounds.min), tuple(bounds.max)],
+                                               stl.bounds, atol=1e-6)
+                    self.assertAlmostEqual(obj.volume, stl.volume)
 
     def test_3mf_keeps_names_and_composes_nested_locations_once(self):
         left = Box(2, 3, 4)
