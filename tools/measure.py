@@ -13,6 +13,7 @@ means it is not a circle but a rounded corner.
 """
 import argparse
 import json
+import math
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -27,10 +28,23 @@ from forge import find_step
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.GeomAbs import GeomAbs_SurfaceType
 
-FULL_WRAP = 5.5      # rad; above this wrap the surface counts as a full circle
-PROBE = 0.05         # how far to step off the surface to see where the material is
-PROBE_RADIUS = 0.75  # fraction of the radius: where to look past the end face so as
-                     # not to land in the pilot hole
+FULL_WRAP = math.tau - 1e-6  # radians, allowing for STEP rounding
+
+
+def _through(solids, centre, direction, radial, radius, length):
+    """Sample material just beyond both ends of the trimmed bore."""
+    # A fixed 0.05 mm step can jump over a thin floor. Sample near the wall
+    # as well as at 0.75R so a wide pilot doesn't hide a counterbore shoulder.
+    epsilon = min(1e-4, radius / 1000, length / 1000)
+    tangent = direction.cross(radial)
+    for sign in (-1, 1):
+        end = centre + direction * (sign * (length / 2 + epsilon))
+        for side in (radial, -radial, tangent, -tangent):
+            for distance in (radius * 0.75, radius - 10 * epsilon):
+                point = end + side * distance
+                if any(body.is_inside(point, tolerance=epsilon / 10) for body in solids):
+                    return False
+    return True
 
 
 def cylinders(shape, solids) -> list[dict]:
@@ -42,69 +56,42 @@ def cylinders(shape, solids) -> list[dict]:
             continue
         cyl = adaptor.Cylinder()
         radius = cyl.Radius()
-        axis = cyl.Axis()
-        origin = Vector(axis.Location().X(), axis.Location().Y(), axis.Location().Z())
-        direction = Vector(axis.Direction().X(), axis.Direction().Y(), axis.Direction().Z())
+        origin = Vector(cyl.Axis().Location())
+        direction = Vector(cyl.Axis().Direction())
 
-        centre = face.center()
-        offset = centre - origin
-        along = offset.dot(direction)
-        radial = offset - direction * along
-        if radial.length < 1e-9:
+        # V measures distance along the cylinder axis, even after rotation.
+        # The supporting cylinder's origin may lie well outside the trimmed face.
+        low, high = adaptor.FirstVParameter(), adaptor.LastVParameter()
+        length = high - low
+        if length <= 0 or radius <= 0:
             continue
-        unit = radial.normalized()
+        centre = origin + direction * ((low + high) / 2)
+        offset = face.position_at(0.5, 0.5) - centre
+        radial = (offset - direction * offset.dot(direction)).normalized()
 
-        outside = origin + unit * (radius + PROBE) + direction * along
-        inside = origin + unit * (radius - PROBE) + direction * along
-        # try every solid: in a compound a face belongs to any one of them
-        if any(body.is_inside(outside) for body in solids):
-            concave = True          # material further from the axis — this is a hole
-        elif any(body.is_inside(inside) for body in solids):
-            concave = False         # material closer to the axis — this is a boss
-        else:
-            continue                # a thin wall, both probes miss — do not guess
-
-        face_bb = face.bounding_box()
-        length = max(
-            abs(face_bb.size.X * direction.X),
-            abs(face_bb.size.Y * direction.Y),
-            abs(face_bb.size.Z * direction.Z),
-        )
-        wrap = face.area / (radius * length) if radius * length else 0.0
-
+        # A bore's outward face normal points towards its axis. This also
+        # distinguishes the two sides of a wall thinner than a material probe.
+        concave = face.normal_at(0.5, 0.5).dot(radial) < 0
+        wrap = adaptor.LastUParameter() - adaptor.FirstUParameter()
         if wrap >= FULL_WRAP:
             kind = "hole" if concave else "boss"
         else:
             kind = "fillet" if concave else "round"
 
-        dominant = max(("X", direction.X), ("Y", direction.Y), ("Z", direction.Z),
-                       key=lambda pair: abs(pair[1]))[0]
-
-        # through or blind: step past both ends of the cylinder and see whether there is
-        # still material there. Comparing the length against the bounding box of the part
-        # is no good — a chamfer or a raised label shifts the box and lies about "through".
-        #
-        # The probe is placed off the axis, closer to the wall: in a counterbore the pilot
-        # hole starts on the axis past the far end — also empty space, and the hole would
-        # look like a through one. At 0.75R there is material there already.
-        side = unit * (radius * PROBE_RADIUS)
-        ends = [
-            origin + direction * (along + length / 2 + PROBE) + side,
-            origin + direction * (along - length / 2 - PROBE) + side,
-        ]
-        through = kind == "hole" and not any(
-            body.is_inside(end) for end in ends for body in solids
-        )
-
+        # Keep the dominant coordinate for JSON compatibility. Canonicalize
+        # the sign so parallel axes with opposite STEP directions group together.
+        vector = [round(v, 9) for v in direction]
+        dominant, component = max(zip("XYZ", vector), key=lambda pair: abs(pair[1]))
+        sign = 1 if component >= 0 else -1
         found.append({
             "kind": kind,
             "diameter": round(radius * 2, 3),
             "radius": round(radius, 3),
             "length": round(length, 3),
             "axis": dominant,
-            "through": through,
-            # round produces -0.0, and a "-0" in the report looks like a bug
-            "centre": [round(v, 2) + 0.0 or 0.0 for v in (origin.X, origin.Y, origin.Z)],
+            "axis_direction": [v * sign + 0.0 for v in vector],
+            "through": kind == "hole" and _through(solids, centre, direction, radial, radius, length),
+            "centre": [round(v, 3) + 0.0 for v in centre],
         })
     return found
 
@@ -113,8 +100,8 @@ def group(items: list[dict]) -> list[dict]:
     """Identical features collapse into one entry with a count."""
     buckets: dict[tuple, list[dict]] = defaultdict(list)
     for item in items:
-        buckets[(item["kind"], item["diameter"], item["length"], item["axis"],
-                 item["through"])].append(item)
+        buckets[(item["kind"], item["diameter"], item["length"],
+                 tuple(item["axis_direction"]), item["through"])].append(item)
     out = []
     for items_ in buckets.values():
         head = dict(items_[0])
@@ -182,20 +169,26 @@ def main() -> None:
     print("\nFeatures:")
     for item in items:
         count = f"{item['count']} × " if item["count"] > 1 else ""
+        vector = item["axis_direction"]
+        oblique = sum(v != 0 for v in vector) > 1
+        axis = item["axis"]
+        if oblique:
+            axis = "oblique (" + ", ".join(f"{v:.6g}" for v in vector) + ")"
         if item["kind"] in ("hole", "boss"):
             size = f"Ø{item['diameter']:.2f}"
             depth = "through" if item["through"] else f"depth {item['length']:.2f}"
-            # coordinates across the axis: along it a hole has no coordinate
-            across = [i for i, name in enumerate("XYZ") if name != item["axis"]]
+            # Show all three coordinates when no coordinate axis can be omitted.
+            across = [i for i, name in enumerate("XYZ") if oblique or name != axis]
             where = "; ".join(
-                f"({c[across[0]]:g}, {c[across[1]]:g})" for c in item["centres"][:6]
+                "(" + ", ".join(f"{c[i]:g}" for i in across) + ")"
+                for c in item["centres"][:6]
             )
             more = " …" if len(item["centres"]) > 6 else ""
             labels = "".join("XYZ"[i] for i in across)
-            print(f"  {count}{item['kind']} {size}, {depth}, axis {item['axis']}")
+            print(f"  {count}{item['kind']} {size}, {depth}, axis {axis}")
             print(f"      centres ({labels}): {where}{more}")
         else:
-            print(f"  {count}{item['kind']} R{item['radius']:.2f}, length {item['length']:.2f}, axis {item['axis']}")
+            print(f"  {count}{item['kind']} R{item['radius']:.2f}, length {item['length']:.2f}, axis {axis}")
 
 
 if __name__ == "__main__":

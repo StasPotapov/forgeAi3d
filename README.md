@@ -173,11 +173,14 @@ uv run tools/measure.py models/part/part.stl
 uv run tools/measure.py models/part/part.stl --json
 ```
 
-Prints the bounding box, volume, solid count and an inventory of round features: holes
-with diameter, depth and centre coordinates, posts, external rounds and internal fillets.
-Identical ones collapse into `4 × Ø3.40`. A hole is called *through* based on geometry
-rather than on the part's bounding box — a chamfer or embossed text shifts the box and
-would fool that test.
+Reports the bounding box, volume, solid count, holes, posts, external rounds and
+internal fillets. Length and centre come from the axial span of each cylindrical
+face. For tilted holes and posts the text report shows the direction and XYZ centre.
+In JSON, `axis` keeps the dominant coordinate (X, Y or Z) and `axis_direction`
+gives the full unit vector. Only parallel features can share a group such as `4 × Ø3.40`.
+
+The `through` flag samples material just beyond both ends of the bore. Check
+complex cavities separately, since a sample can miss a partial obstruction.
 
 ## tools/preview.py
 
