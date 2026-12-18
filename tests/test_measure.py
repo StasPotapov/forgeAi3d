@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from build123d import Axis, Box, BuildPart, BuildSketch, Cylinder, Hole, Locations
-from build123d import Rectangle, chamfer, export_step, extrude, import_step
+from build123d import Axis, Box, BuildPart, BuildSketch, Compound, Cone, Cylinder, GeomType
+from build123d import Hole, Locations, Rectangle, chamfer, export_step, extrude, import_step
 
 from tools import measure
 
@@ -19,6 +19,12 @@ def moved(shape):
 
 
 class CylinderMeasurementTests(unittest.TestCase):
+    def round_trip(self, shape):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "part.step"
+            self.assertTrue(export_step(shape, str(path)))
+            return import_step(str(path))
+
     def feature(self, shape, diameter):
         items = [item for item in measure.cylinders(shape, shape.solids())
                  if item["diameter"] == diameter]
@@ -78,6 +84,26 @@ class CylinderMeasurementTests(unittest.TestCase):
                     self.assertEqual(item["kind"], "hole")
                     self.assertFalse(item["through"])
 
+    def test_drilled_hole_with_conical_tip_is_blind_after_step_import(self):
+        radius = 0.25
+        tip = radius / math.tan(math.radians(118 / 2))
+        # The cylindrical section runs from the top of the plate to Z=0.
+        shank = Cylinder(radius, 3).translate((0, 0, 1.5))
+        point = Cone(0, radius, tip).translate((0, 0, -tip / 2))
+        plate = Box(10, 10, 4) - (shank + point)
+        for shape in (plate, moved(plate)):
+            with self.subTest(location=shape.location):
+                item = self.feature(self.round_trip(shape), 0.5)
+                self.assertEqual((item["kind"], item["length"]), ("hole", 2))
+                self.assertFalse(item["through"])
+
+    def test_standalone_cylindrical_face_is_not_a_boss(self):
+        side = Cylinder(2, 4).faces().filter_by(GeomType.CYLINDER)[0]
+        shape = self.round_trip(Compound([Box(5, 5, 4), side.translate((12, 0, 0))]))
+        self.assertEqual(len(shape.faces().filter_by(GeomType.CYLINDER)), 1)
+        self.assertEqual(len(shape.solids()), 1)
+        self.assertEqual(measure.cylinders(shape, shape.solids()), [])
+
     def test_step_hole_uses_trimmed_axis_midpoint(self):
         # Same through-Hole construction and bottom chamfer as examples/fit_test.py.
         # build123d's cutter origin is far beyond this three-mm plate.
@@ -88,10 +114,7 @@ class CylinderMeasurementTests(unittest.TestCase):
             with Locations((54, 8.34)):
                 Hole(radius=1.95)
             chamfer(part.faces().sort_by(Axis.Z)[0].edges(), length=0.5)
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "comb_hole.step"
-            self.assertTrue(export_step(part.part, str(path)))
-            shape = import_step(str(path))
+        shape = self.round_trip(part.part)
         item = self.feature(shape, 3.9)
         self.assertEqual(item["centre"], [54, 8.34, 1.75])
         self.assertEqual((item["length"], item["kind"], item["through"]),

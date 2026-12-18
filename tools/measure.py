@@ -33,14 +33,15 @@ FULL_WRAP = math.tau - 1e-6  # radians, allowing for STEP rounding
 
 def _through(solids, centre, direction, radial, radius, length):
     """Sample material just beyond both ends of the trimmed bore."""
-    # A fixed 0.05 mm step can jump over a thin floor. Sample near the wall
-    # as well as at 0.75R so a wide pilot doesn't hide a counterbore shoulder.
+    # Keep the axial step small enough to catch thin floors. At this depth a
+    # 118° drill point narrows by tan(59°) * epsilon. Sampling just half an
+    # epsilon in from the wall catches both the taper and narrow shoulders.
     epsilon = min(1e-4, radius / 1000, length / 1000)
     tangent = direction.cross(radial)
     for sign in (-1, 1):
         end = centre + direction * (sign * (length / 2 + epsilon))
         for side in (radial, -radial, tangent, -tangent):
-            for distance in (radius * 0.75, radius - 10 * epsilon):
+            for distance in (radius * 0.75, radius - epsilon / 2):
                 point = end + side * distance
                 if any(body.is_inside(point, tolerance=epsilon / 10) for body in solids):
                     return False
@@ -50,7 +51,12 @@ def _through(solids, centre, direction, radial, radius, length):
 def cylinders(shape, solids) -> list[dict]:
     """Breakdown of the cylindrical faces: what each one is, how big, and where."""
     found = []
+    # STEP may also contain standalone reference surfaces. Keep the shape's
+    # face order and count shared faces only once.
+    solid_faces = {face for body in solids for face in body.faces()}
     for face in shape.faces():
+        if face not in solid_faces:
+            continue
         adaptor = BRepAdaptor_Surface(face.wrapped)
         if adaptor.GetType() != GeomAbs_SurfaceType.GeomAbs_Cylinder:
             continue

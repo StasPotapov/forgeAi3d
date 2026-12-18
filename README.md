@@ -174,8 +174,9 @@ uv run tools/measure.py models/part/part.stl --json
 ```
 
 Reports the bounding box, volume, solid count, holes, posts, external rounds and
-internal fillets. Length and centre come from the axial span of each cylindrical
-face. For tilted holes and posts the text report shows the direction and XYZ centre.
+internal fillets. Only faces belonging to solids contribute to the feature list.
+Length and centre come from the axial span of each cylindrical face.
+For tilted holes and posts the text report shows the direction and XYZ centre.
 In JSON, `axis` keeps the dominant coordinate (X, Y or Z) and `axis_direction`
 gives the full unit vector. Only parallel features can share a group such as `4 × Ø3.40`.
 
